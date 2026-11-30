@@ -1181,12 +1181,94 @@
       display: flex;
       flex-direction: column;
       gap: 10px;
-      min-width: 480px;
-      max-width: 620px;
+      width: clamp(280px, calc(50vw - 140px), 600px);
+      min-width: 0;
+      max-width: 600px;
       box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
       box-sizing: border-box;
       z-index: 50;
       transition: all 0.3s ease;
+    }
+
+    @media (max-width: 1280px) {
+      #hud-overlay {
+        padding: 18px 20px;
+      }
+      .telemetry-dock {
+        gap: 10px;
+      }
+      .telemetry-card {
+        padding: 12px 14px;
+        min-width: 0;
+      }
+      .telemetry-card.master-control-card {
+        flex: 1.55;
+        min-width: 280px;
+        padding: 10px 14px;
+      }
+      .card-value {
+        font-size: 40px;
+      }
+      .card-footer {
+        font-size: 12px;
+        gap: 8px;
+      }
+      .card-footer > span:first-child {
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+      #cad-state, #hr-state, #val-knob {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        text-align: right;
+      }
+      .master-main-row {
+        gap: 8px;
+      }
+      .master-timer-value {
+        font-size: 30px;
+      }
+      .master-touch-controls {
+        gap: 5px;
+      }
+      .touch-btn-master-play {
+        width: 46px;
+        height: 46px;
+        min-width: 46px;
+        min-height: 46px;
+        border-radius: 14px;
+      }
+      .touch-btn-nav,
+      .touch-btn-reset {
+        width: 38px;
+        height: 38px;
+        min-width: 38px;
+        min-height: 38px;
+        border-radius: 12px;
+      }
+      .touch-btn-finish {
+        height: 38px;
+        padding: 0 10px;
+        border-radius: 12px;
+      }
+      .interval-cue-bar {
+        padding: 10px 16px;
+        gap: 8px;
+      }
+      .program-select-dropdown {
+        max-width: 190px;
+        font-size: 12px;
+        padding: 4px 8px;
+      }
+      .cue-interval-badge {
+        font-size: 12px;
+        padding: 4px 8px;
+      }
+      .interval-target-pill {
+        font-size: 11.5px;
+        padding: 4px 9px;
+      }
     }
 
     .interval-cue-header {
@@ -1800,7 +1882,6 @@
         <div class="card-footer">
           <span>Avg <b id="val-avg-hr">—</b> · Max <b id="val-max-hr">—</b></span>
           <span id="hr-state" class="sensor-sub-state" style="font-size:11px; color:var(--text-muted);">Searching…</span>
-        </div>
         </div>
       </div>
 
