@@ -97,3 +97,31 @@ func TestDetectAndParse(t *testing.T) {
 		t.Fatalf("DetectAndParse JSON failed: %v", err)
 	}
 }
+
+func TestParseZWOOrderedSteps(t *testing.T) {
+	zwoSample := `<?xml version="1.0" encoding="UTF-8"?>
+<workout_file>
+    <name>Interleaved ZWO</name>
+    <workout>
+        <Warmup Duration="120" PowerLow="0.4" PowerHigh="0.7"/>
+        <IntervalsT Repeat="1" OnDuration="30" OffDuration="30" OnPower="1.2" OffPower="0.5"/>
+        <SteadyState Duration="180" Power="0.85"/>
+        <FreeRide Duration="60"/>
+        <Cooldown Duration="90" PowerLow="0.6" PowerHigh="0.4"/>
+    </workout>
+</workout_file>`
+
+	w, err := ParseZWO([]byte(zwoSample))
+	if err != nil {
+		t.Fatalf("ParseZWO failed: %v", err)
+	}
+	wantTypes := []string{"warmup", "interval", "recovery", "steady", "freeride", "cooldown"}
+	if len(w.Steps) != len(wantTypes) {
+		t.Fatalf("expected %d steps, got %d", len(wantTypes), len(w.Steps))
+	}
+	for i, want := range wantTypes {
+		if w.Steps[i].Type != want {
+			t.Fatalf("step %d: got type %q, want %q", i, w.Steps[i].Type, want)
+		}
+	}
+}

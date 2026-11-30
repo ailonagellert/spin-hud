@@ -547,307 +547,190 @@ func (m *bleManager) ConnectLoop(state *session.State) {
 	}
 }
 
-func (m *bleManager) connectHR(state *session.State, addr bluetooth.Address, label string) {
+type sensorSpec struct {
+	kind       string
+	errLabel   string
+	logLabel   string
+	svcUUID    bluetooth.UUID
+	charUUID   bluetooth.UUID
+	activeSlot **bluetooth.Device
+	cacheField *string
+	onNotify   func(buf []byte)
+}
+
+func (m *bleManager) connectSensor(state *session.State, addr bluetooth.Address, label string, spec sensorSpec) {
 	m.mu.Lock()
-	if m.connecting["hr"] {
+	if m.connecting[spec.kind] {
 		m.mu.Unlock()
 		return
 	}
-	m.connecting["hr"] = true
+	m.connecting[spec.kind] = true
 	m.mu.Unlock()
 
 	defer func() {
 		m.mu.Lock()
-		delete(m.connecting, "hr")
+		delete(m.connecting, spec.kind)
 		m.mu.Unlock()
 	}()
 
-	state.SetSensor("hr", false, fmt.Sprintf("Connecting %s…", label))
+	state.SetSensor(spec.kind, false, fmt.Sprintf("Connecting %s…", label))
 
 	dev, err := adapter.Connect(addr, bluetooth.ConnectionParams{})
 	if err != nil {
-		state.SetSensor("hr", false, fmt.Sprintf("Drop: %v", err))
+		state.SetSensor(spec.kind, false, fmt.Sprintf("Drop: %v", err))
 		return
 	}
 
-	svcs, err := dev.DiscoverServices([]bluetooth.UUID{hrServiceUUID})
+	svcs, err := dev.DiscoverServices([]bluetooth.UUID{spec.svcUUID})
 	if err != nil || len(svcs) == 0 {
 		_ = dev.Disconnect()
-		state.SetSensor("hr", false, "HR Service not found")
+		state.SetSensor(spec.kind, false, spec.errLabel+" Service not found")
 		return
 	}
 
-	chars, err := svcs[0].DiscoverCharacteristics([]bluetooth.UUID{hrCharUUID})
+	chars, err := svcs[0].DiscoverCharacteristics([]bluetooth.UUID{spec.charUUID})
 	if err != nil || len(chars) == 0 {
 		_ = dev.Disconnect()
-		state.SetSensor("hr", false, "HR Characteristic not found")
+		state.SetSensor(spec.kind, false, spec.errLabel+" Characteristic not found")
 		return
 	}
 
-	err = chars[0].EnableNotifications(func(buf []byte) {
-		bpm, ok := ParseHR(buf)
-		if ok {
-			state.UpdateTelemetry(session.Telemetry{HR: &bpm})
-		}
-	})
-	if err != nil {
+	if err := chars[0].EnableNotifications(spec.onNotify); err != nil {
 		_ = dev.Disconnect()
-		state.SetSensor("hr", false, fmt.Sprintf("Notify error: %v", err))
+		state.SetSensor(spec.kind, false, fmt.Sprintf("Notify error: %v", err))
 		return
 	}
 
 	m.mu.Lock()
-	m.activeHR = &dev
-	m.cache.HR = addr.String()
-	saveDeviceCache(m.cache)
+	*spec.activeSlot = &dev
+	*spec.cacheField = addr.String()
+	cacheSnapshot := m.cache
 	m.mu.Unlock()
 
-	state.SetSensor("hr", true, label)
-	log.Printf("BLE: Connected HR: %s (%s)", label, addr.String())
+	saveDeviceCache(cacheSnapshot)
+	state.SetSensor(spec.kind, true, label)
+	log.Printf("BLE: Connected %s: %s (%s)", spec.logLabel, label, addr.String())
+}
+
+func (m *bleManager) connectHR(state *session.State, addr bluetooth.Address, label string) {
+	m.connectSensor(state, addr, label, sensorSpec{
+		kind:       "hr",
+		errLabel:   "HR",
+		logLabel:   "HR",
+		svcUUID:    hrServiceUUID,
+		charUUID:   hrCharUUID,
+		activeSlot: &m.activeHR,
+		cacheField: &m.cache.HR,
+		onNotify: func(buf []byte) {
+			if bpm, ok := ParseHR(buf); ok {
+				state.UpdateTelemetry(session.Telemetry{HR: &bpm})
+			}
+		},
+	})
 }
 
 func (m *bleManager) connectCad(state *session.State, addr bluetooth.Address, label string) {
-	m.mu.Lock()
-	if m.connecting["cadence"] {
-		m.mu.Unlock()
-		return
-	}
-	m.connecting["cadence"] = true
-	m.mu.Unlock()
-
-	defer func() {
-		m.mu.Lock()
-		delete(m.connecting, "cadence")
-		m.mu.Unlock()
-	}()
-
-	state.SetSensor("cadence", false, fmt.Sprintf("Connecting %s…", label))
-
-	dev, err := adapter.Connect(addr, bluetooth.ConnectionParams{})
-	if err != nil {
-		state.SetSensor("cadence", false, fmt.Sprintf("Drop: %v", err))
-		return
-	}
-
-	svcs, err := dev.DiscoverServices([]bluetooth.UUID{cscServiceUUID})
-	if err != nil || len(svcs) == 0 {
-		_ = dev.Disconnect()
-		state.SetSensor("cadence", false, "CSC Service not found")
-		return
-	}
-
-	chars, err := svcs[0].DiscoverCharacteristics([]bluetooth.UUID{cscCharUUID})
-	if err != nil || len(chars) == 0 {
-		_ = dev.Disconnect()
-		state.SetSensor("cadence", false, "CSC Characteristic not found")
-		return
-	}
-
 	var crankRef *CSCRef
 	var refMu sync.Mutex
+	localSeq := state.ResetSeq()
 
-	err = chars[0].EnableNotifications(func(buf []byte) {
-		refMu.Lock()
-		rpm, ok, newRef := ParseCSCCrank(buf, crankRef)
-		crankRef = newRef
-		refMu.Unlock()
+	m.connectSensor(state, addr, label, sensorSpec{
+		kind:       "cadence",
+		errLabel:   "CSC",
+		logLabel:   "Cadence",
+		svcUUID:    cscServiceUUID,
+		charUUID:   cscCharUUID,
+		activeSlot: &m.activeCad,
+		cacheField: &m.cache.Cadence,
+		onNotify: func(buf []byte) {
+			curSeq := state.ResetSeq()
+			refMu.Lock()
+			if curSeq != localSeq {
+				crankRef = nil
+				localSeq = curSeq
+			}
+			rpm, ok, newRef := ParseCSCCrank(buf, crankRef)
+			crankRef = newRef
+			refMu.Unlock()
 
-		if ok {
-			m.lastCrankNano.Store(time.Now().UnixNano())
-			state.UpdateTelemetry(session.Telemetry{Cadence: &rpm})
-		}
+			if ok {
+				m.lastCrankNano.Store(time.Now().UnixNano())
+				state.UpdateTelemetry(session.Telemetry{Cadence: &rpm})
+			}
+		},
 	})
-	if err != nil {
-		_ = dev.Disconnect()
-		state.SetSensor("cadence", false, fmt.Sprintf("Notify error: %v", err))
-		return
-	}
-
-	m.mu.Lock()
-	m.activeCad = &dev
-	m.cache.Cadence = addr.String()
-	saveDeviceCache(m.cache)
-	m.mu.Unlock()
-
-	state.SetSensor("cadence", true, label)
-	log.Printf("BLE: Connected Cadence: %s (%s)", label, addr.String())
 }
 
 func (m *bleManager) connectSpd(state *session.State, addr bluetooth.Address, label string) {
-	m.mu.Lock()
-	if m.connecting["speed"] {
-		m.mu.Unlock()
-		return
-	}
-	m.connecting["speed"] = true
-	m.mu.Unlock()
-
-	defer func() {
-		m.mu.Lock()
-		delete(m.connecting, "speed")
-		m.mu.Unlock()
-	}()
-
-	state.SetSensor("speed", false, fmt.Sprintf("Connecting %s…", label))
-
-	dev, err := adapter.Connect(addr, bluetooth.ConnectionParams{})
-	if err != nil {
-		state.SetSensor("speed", false, fmt.Sprintf("Drop: %v", err))
-		return
-	}
-
-	svcs, err := dev.DiscoverServices([]bluetooth.UUID{cscServiceUUID})
-	if err != nil || len(svcs) == 0 {
-		_ = dev.Disconnect()
-		state.SetSensor("speed", false, "CSC Service not found")
-		return
-	}
-
-	chars, err := svcs[0].DiscoverCharacteristics([]bluetooth.UUID{cscCharUUID})
-	if err != nil || len(chars) == 0 {
-		_ = dev.Disconnect()
-		state.SetSensor("speed", false, "CSC Characteristic not found")
-		return
-	}
-
 	var wheelRef *CSCRef
 	var refMu sync.Mutex
+	localSeq := state.ResetSeq()
 
-	err = chars[0].EnableNotifications(func(buf []byte) {
-		refMu.Lock()
-		spdMPH, deltaMi, newRef := ParseCSCWheel(buf, wheelRef, state.WheelCirc())
-		wheelRef = newRef
-		refMu.Unlock()
+	m.connectSensor(state, addr, label, sensorSpec{
+		kind:       "speed",
+		errLabel:   "CSC",
+		logLabel:   "Speed",
+		svcUUID:    cscServiceUUID,
+		charUUID:   cscCharUUID,
+		activeSlot: &m.activeSpd,
+		cacheField: &m.cache.Speed,
+		onNotify: func(buf []byte) {
+			curSeq := state.ResetSeq()
+			refMu.Lock()
+			if curSeq != localSeq {
+				wheelRef = nil
+				localSeq = curSeq
+			}
+			spdMPH, deltaMi, newRef := ParseCSCWheel(buf, wheelRef, state.WheelCirc())
+			wheelRef = newRef
+			refMu.Unlock()
 
-		m.lastWheelNano.Store(time.Now().UnixNano())
-		state.AddDistanceDelta(deltaMi)
-		state.UpdateTelemetry(session.Telemetry{SpeedMPH: &spdMPH})
+			m.lastWheelNano.Store(time.Now().UnixNano())
+			state.AddDistanceDelta(deltaMi)
+			state.UpdateTelemetry(session.Telemetry{SpeedMPH: &spdMPH})
+		},
 	})
-	if err != nil {
-		_ = dev.Disconnect()
-		state.SetSensor("speed", false, fmt.Sprintf("Notify error: %v", err))
-		return
-	}
-
-	m.mu.Lock()
-	m.activeSpd = &dev
-	m.cache.Speed = addr.String()
-	saveDeviceCache(m.cache)
-	m.mu.Unlock()
-
-	state.SetSensor("speed", true, label)
-	log.Printf("BLE: Connected Speed: %s (%s)", label, addr.String())
 }
 
 func (m *bleManager) connectPower(state *session.State, addr bluetooth.Address, label string) {
-	m.mu.Lock()
-	if m.connecting["power"] {
-		m.mu.Unlock()
-		return
-	}
-	m.connecting["power"] = true
-	m.mu.Unlock()
-
-	defer func() {
-		m.mu.Lock()
-		delete(m.connecting, "power")
-		m.mu.Unlock()
-	}()
-
-	state.SetSensor("power", false, fmt.Sprintf("Connecting %s…", label))
-
-	dev, err := adapter.Connect(addr, bluetooth.ConnectionParams{})
-	if err != nil {
-		state.SetSensor("power", false, fmt.Sprintf("Drop: %v", err))
-		return
-	}
-
-	svcs, err := dev.DiscoverServices([]bluetooth.UUID{powerServiceUUID})
-	if err != nil || len(svcs) == 0 {
-		_ = dev.Disconnect()
-		state.SetSensor("power", false, "Power Service not found")
-		return
-	}
-
-	chars, err := svcs[0].DiscoverCharacteristics([]bluetooth.UUID{powerCharUUID})
-	if err != nil || len(chars) == 0 {
-		_ = dev.Disconnect()
-		state.SetSensor("power", false, "Power Characteristic not found")
-		return
-	}
-
-	err = chars[0].EnableNotifications(func(buf []byte) {
-		watts, ok := ParseCyclingPower(buf)
-		if ok {
-			m.lastPowerNano.Store(time.Now().UnixNano())
-			pSrc := "meter"
-			state.UpdateTelemetry(session.Telemetry{
-				PowerWatts:  &watts,
-				PowerSource: &pSrc,
-			})
-		}
+	m.connectSensor(state, addr, label, sensorSpec{
+		kind:       "power",
+		errLabel:   "Power",
+		logLabel:   "Power Meter",
+		svcUUID:    powerServiceUUID,
+		charUUID:   powerCharUUID,
+		activeSlot: &m.activePower,
+		cacheField: &m.cache.Power,
+		onNotify: func(buf []byte) {
+			if watts, ok := ParseCyclingPower(buf); ok {
+				m.lastPowerNano.Store(time.Now().UnixNano())
+				pSrc := "meter"
+				state.UpdateTelemetry(session.Telemetry{
+					PowerWatts:  &watts,
+					PowerSource: &pSrc,
+				})
+			}
+		},
 	})
-	if err != nil {
-		_ = dev.Disconnect()
-		state.SetSensor("power", false, fmt.Sprintf("Notify error: %v", err))
-		return
-	}
-
-	m.mu.Lock()
-	m.activePower = &dev
-	m.cache.Power = addr.String()
-	saveDeviceCache(m.cache)
-	m.mu.Unlock()
-
-	state.SetSensor("power", true, label)
-	log.Printf("BLE: Connected Power Meter: %s (%s)", label, addr.String())
 }
 
 func (m *bleManager) connectFTMS(state *session.State, addr bluetooth.Address, label string) {
-	m.mu.Lock()
-	if m.connecting["ftms"] {
-		m.mu.Unlock()
-		return
-	}
-	m.connecting["ftms"] = true
-	m.mu.Unlock()
-
-	defer func() {
-		m.mu.Lock()
-		delete(m.connecting, "ftms")
-		m.mu.Unlock()
-	}()
-
-	state.SetSensor("ftms", false, fmt.Sprintf("Connecting %s…", label))
-
-	dev, err := adapter.Connect(addr, bluetooth.ConnectionParams{})
-	if err != nil {
-		state.SetSensor("ftms", false, fmt.Sprintf("Drop: %v", err))
-		return
-	}
-
-	svcs, err := dev.DiscoverServices([]bluetooth.UUID{ftmsServiceUUID})
-	if err != nil || len(svcs) == 0 {
-		_ = dev.Disconnect()
-		state.SetSensor("ftms", false, "FTMS Service not found")
-		return
-	}
-
-	chars, err := svcs[0].DiscoverCharacteristics([]bluetooth.UUID{ftmsCharUUID})
-	if err != nil || len(chars) == 0 {
-		_ = dev.Disconnect()
-		state.SetSensor("ftms", false, "FTMS Characteristic not found")
-		return
-	}
-
-	err = chars[0].EnableNotifications(func(buf []byte) {
-		data, ok := ParseFTMSIndoorBike(buf)
-		if ok {
+	m.connectSensor(state, addr, label, sensorSpec{
+		kind:       "ftms",
+		errLabel:   "FTMS",
+		logLabel:   "FTMS Trainer",
+		svcUUID:    ftmsServiceUUID,
+		charUUID:   ftmsCharUUID,
+		activeSlot: &m.activeFTMS,
+		cacheField: &m.cache.FTMS,
+		onNotify: func(buf []byte) {
+			data, ok := ParseFTMSIndoorBike(buf)
+			if !ok {
+				return
+			}
 			now := time.Now().UnixNano()
 			pSrc := "ftms"
-			t := session.Telemetry{
-				PowerSource: &pSrc,
-			}
+			t := session.Telemetry{PowerSource: &pSrc}
 			if data.PowerWatts != nil {
 				m.lastPowerNano.Store(now)
 				t.PowerWatts = data.PowerWatts
@@ -864,20 +747,6 @@ func (m *bleManager) connectFTMS(state *session.State, addr bluetooth.Address, l
 				t.HR = data.HeartRate
 			}
 			state.UpdateTelemetry(t)
-		}
+		},
 	})
-	if err != nil {
-		_ = dev.Disconnect()
-		state.SetSensor("ftms", false, fmt.Sprintf("Notify error: %v", err))
-		return
-	}
-
-	m.mu.Lock()
-	m.activeFTMS = &dev
-	m.cache.FTMS = addr.String()
-	saveDeviceCache(m.cache)
-	m.mu.Unlock()
-
-	state.SetSensor("ftms", true, label)
-	log.Printf("BLE: Connected FTMS Trainer: %s (%s)", label, addr.String())
 }

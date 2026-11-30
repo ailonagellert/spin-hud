@@ -25,37 +25,55 @@ func (s *State) WorkoutStartWall() time.Time {
 
 const tcxTimeLayout = "2006-01-02T15:04:05Z"
 
+// TCXData holds the complete workout dataset to encode into TCX XML.
+type TCXData struct {
+	StartTime    time.Time
+	TotalTimeSec int
+	TotalDistM   float64
+	MaxSpeedMps  float64
+	Calories     int
+	AvgHR        int
+	MaxHR        int
+	AvgCadence   int
+	AvgWatts     int
+	Trackpoints  []Trackpoint
+}
+
 // GenerateTCX produces a Training Center XML activity file for Strava/Garmin
 // Connect, mirroring generate_tcx in spin_hud.py.
 func GenerateTCX(s *State) string {
 	snap := s.GetSnapshot()
 
 	s.mu.RLock()
-	startTimeISO := s.workoutStartWall.UTC().Format(tcxTimeLayout)
-	totalTime := snap.ElapsedSec
-	totalDistM := round1(s.distanceMiles * 1609.344)
-	calories := int(round1(s.calories))
-	avgHR := 0
-	if snap.AvgHR != nil {
-		avgHR = *snap.AvgHR
+	d := TCXData{
+		StartTime:    s.workoutStartWall,
+		TotalTimeSec: snap.ElapsedSec,
+		TotalDistM:   round1(s.distanceMiles * 1609.344),
+		Calories:     int(round1(s.calories)),
+		MaxHR:        s.maxHRVal,
+		Trackpoints:  make([]Trackpoint, len(s.trackpoints)),
 	}
-	maxHR := s.maxHRVal
-	maxSpeedMps := 0.0
 	if s.maxSpdMPH > 0 {
-		maxSpeedMps = round2(s.maxSpdMPH * 0.44704)
+		d.MaxSpeedMps = round2(s.maxSpdMPH * 0.44704)
 	}
-	avgCad := 0
-	if snap.AvgCadence != nil {
-		avgCad = *snap.AvgCadence
-	}
-	avgWatts := 0
-	if snap.AvgWatts != nil {
-		avgWatts = *snap.AvgWatts
-	}
-	points := make([]Trackpoint, len(s.trackpoints))
-	copy(points, s.trackpoints)
-	startWall := s.workoutStartWall
+	copy(d.Trackpoints, s.trackpoints)
 	s.mu.RUnlock()
+
+	if snap.AvgHR != nil {
+		d.AvgHR = *snap.AvgHR
+	}
+	if snap.AvgCadence != nil {
+		d.AvgCadence = *snap.AvgCadence
+	}
+	if snap.AvgWatts != nil {
+		d.AvgWatts = *snap.AvgWatts
+	}
+	return FormatTCX(d)
+}
+
+// FormatTCX serializes a TCXData struct into a Training Center XML document.
+func FormatTCX(d TCXData) string {
+	startTimeISO := d.StartTime.UTC().Format(tcxTimeLayout)
 
 	var b strings.Builder
 	b.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
@@ -68,37 +86,39 @@ func GenerateTCX(s *State) string {
 	b.WriteString("    <Activity Sport=\"Biking\">\n")
 	fmt.Fprintf(&b, "      <Id>%s</Id>\n", startTimeISO)
 	fmt.Fprintf(&b, "      <Lap StartTime=\"%s\">\n", startTimeISO)
-	fmt.Fprintf(&b, "        <TotalTimeSeconds>%d</TotalTimeSeconds>\n", totalTime)
-	fmt.Fprintf(&b, "        <DistanceMeters>%s</DistanceMeters>\n", num(totalDistM))
-	fmt.Fprintf(&b, "        <MaximumSpeed>%s</MaximumSpeed>\n", num(maxSpeedMps))
-	fmt.Fprintf(&b, "        <Calories>%d</Calories>\n", calories)
-	if avgHR > 0 {
+	fmt.Fprintf(&b, "        <TotalTimeSeconds>%d</TotalTimeSeconds>\n", d.TotalTimeSec)
+	fmt.Fprintf(&b, "        <DistanceMeters>%s</DistanceMeters>\n", num(d.TotalDistM))
+	fmt.Fprintf(&b, "        <MaximumSpeed>%s</MaximumSpeed>\n", num(d.MaxSpeedMps))
+	fmt.Fprintf(&b, "        <Calories>%d</Calories>\n", d.Calories)
+	if d.AvgHR > 0 {
 		b.WriteString("        <AverageHeartRateBpm>\n")
-		fmt.Fprintf(&b, "          <Value>%d</Value>\n", avgHR)
+		fmt.Fprintf(&b, "          <Value>%d</Value>\n", d.AvgHR)
 		b.WriteString("        </AverageHeartRateBpm>\n")
 	}
-	if maxHR > 0 {
+	if d.MaxHR > 0 {
 		b.WriteString("        <MaximumHeartRateBpm>\n")
-		fmt.Fprintf(&b, "          <Value>%d</Value>\n", maxHR)
+		fmt.Fprintf(&b, "          <Value>%d</Value>\n", d.MaxHR)
 		b.WriteString("        </MaximumHeartRateBpm>\n")
 	}
 	b.WriteString("        <Intensity>Active</Intensity>\n")
-	fmt.Fprintf(&b, "        <Cadence>%d</Cadence>\n", avgCad)
+	fmt.Fprintf(&b, "        <Cadence>%d</Cadence>\n", d.AvgCadence)
 	b.WriteString("        <TriggerMethod>Manual</TriggerMethod>\n")
 	b.WriteString("        <Track>\n")
 
+	points := d.Trackpoints
 	if len(points) == 0 {
 		var hrPtr *int
-		if avgHR > 0 {
-			hrPtr = &avgHR
+		if d.AvgHR > 0 {
+			avg := d.AvgHR
+			hrPtr = &avg
 		}
 		points = []Trackpoint{{
-			Time:     startWall,
+			Time:     d.StartTime,
 			HR:       hrPtr,
-			Cadence:  avgCad,
-			DistM:    totalDistM,
+			Cadence:  d.AvgCadence,
+			DistM:    d.TotalDistM,
 			SpeedMps: 0.0,
-			Watts:    avgWatts,
+			Watts:    d.AvgWatts,
 		}}
 	}
 

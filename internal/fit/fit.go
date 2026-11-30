@@ -64,6 +64,46 @@ type Trackpoint struct {
 	Watts     int
 }
 
+func clampUint8(v int) uint8 {
+	if v <= 0 {
+		return 0
+	}
+	if v >= 255 {
+		return 255
+	}
+	return uint8(v)
+}
+
+func clampUint16(v int) uint16 {
+	if v <= 0 {
+		return 0
+	}
+	if v >= 65535 {
+		return 65535
+	}
+	return uint16(v)
+}
+
+func clampUint16Float(v float64) uint16 {
+	if v <= 0 {
+		return 0
+	}
+	if v >= 65535 {
+		return 65535
+	}
+	return uint16(v)
+}
+
+func clampUint32Float(v float64) uint32 {
+	if v <= 0 {
+		return 0
+	}
+	if v >= 4294967295 {
+		return 4294967295
+	}
+	return uint32(v)
+}
+
 // EncodeActivity encodes an ActivityData into binary FIT format.
 func EncodeActivity(data ActivityData) ([]byte, error) {
 	var recBuf bytes.Buffer
@@ -119,14 +159,14 @@ func EncodeActivity(data ActivityData) ([]byte, error) {
 	if len(data.Trackpoints) > 0 {
 		for _, pt := range data.Trackpoints {
 			ptTS := toFitTimestamp(pt.Time)
-			distCM := uint32(pt.DistanceM * 100.0)
-			speedMMS := uint16(pt.SpeedMps * 1000.0)
-			powerW := uint16(pt.Watts)
+			distCM := clampUint32Float(pt.DistanceM * 100.0)
+			speedMMS := clampUint16Float(pt.SpeedMps * 1000.0)
+			powerW := clampUint16(pt.Watts)
 			hrBpm := uint8(0)
 			if pt.HR != nil && *pt.HR > 0 {
-				hrBpm = uint8(*pt.HR)
+				hrBpm = clampUint8(*pt.HR)
 			}
-			cadRpm := uint8(pt.Cadence)
+			cadRpm := clampUint8(pt.Cadence)
 
 			recBuf.WriteByte(0x02) // Data header (Local Msg 2)
 			binary.Write(&recBuf, binary.LittleEndian, ptTS)
@@ -137,11 +177,11 @@ func EncodeActivity(data ActivityData) ([]byte, error) {
 			recBuf.WriteByte(cadRpm)
 		}
 	} else {
-		distCM := uint32(data.DistanceM * 100.0)
-		speedMMS := uint16(data.AvgSpeedMps * 1000.0)
-		powerW := uint16(data.AvgWatts)
-		hrBpm := uint8(data.AvgHR)
-		cadRpm := uint8(data.AvgCadence)
+		distCM := clampUint32Float(data.DistanceM * 100.0)
+		speedMMS := clampUint16Float(data.AvgSpeedMps * 1000.0)
+		powerW := clampUint16(data.AvgWatts)
+		hrBpm := clampUint8(data.AvgHR)
+		cadRpm := clampUint8(data.AvgCadence)
 
 		recBuf.WriteByte(0x02)
 		binary.Write(&recBuf, binary.LittleEndian, startTS)
@@ -180,18 +220,18 @@ func EncodeActivity(data ActivityData) ([]byte, error) {
 	recBuf.WriteByte(0x03) // Data header (Local Msg 3)
 	binary.Write(&recBuf, binary.LittleEndian, endTS)
 	binary.Write(&recBuf, binary.LittleEndian, startTS)
-	binary.Write(&recBuf, binary.LittleEndian, uint32(data.ElapsedSec*1000))
-	binary.Write(&recBuf, binary.LittleEndian, uint32(data.ElapsedSec*1000))
-	binary.Write(&recBuf, binary.LittleEndian, uint32(data.DistanceM*100.0))
-	binary.Write(&recBuf, binary.LittleEndian, uint16(data.Calories))
-	binary.Write(&recBuf, binary.LittleEndian, uint16(data.AvgSpeedMps*1000.0))
-	binary.Write(&recBuf, binary.LittleEndian, uint16(data.MaxSpeedMps*1000.0))
-	recBuf.WriteByte(uint8(data.AvgHR))
-	recBuf.WriteByte(uint8(data.MaxHR))
-	recBuf.WriteByte(uint8(data.AvgCadence))
-	recBuf.WriteByte(uint8(data.MaxCadence))
-	binary.Write(&recBuf, binary.LittleEndian, uint16(data.AvgWatts))
-	binary.Write(&recBuf, binary.LittleEndian, uint16(data.MaxWatts))
+	binary.Write(&recBuf, binary.LittleEndian, clampUint32Float(float64(data.ElapsedSec)*1000.0))
+	binary.Write(&recBuf, binary.LittleEndian, clampUint32Float(float64(data.ElapsedSec)*1000.0))
+	binary.Write(&recBuf, binary.LittleEndian, clampUint32Float(data.DistanceM*100.0))
+	binary.Write(&recBuf, binary.LittleEndian, clampUint16(data.Calories))
+	binary.Write(&recBuf, binary.LittleEndian, clampUint16Float(data.AvgSpeedMps*1000.0))
+	binary.Write(&recBuf, binary.LittleEndian, clampUint16Float(data.MaxSpeedMps*1000.0))
+	recBuf.WriteByte(clampUint8(data.AvgHR))
+	recBuf.WriteByte(clampUint8(data.MaxHR))
+	recBuf.WriteByte(clampUint8(data.AvgCadence))
+	recBuf.WriteByte(clampUint8(data.MaxCadence))
+	binary.Write(&recBuf, binary.LittleEndian, clampUint16(data.AvgWatts))
+	binary.Write(&recBuf, binary.LittleEndian, clampUint16(data.MaxWatts))
 
 	// 6. Session Definition & Data (Global Msg 18, Local Msg 4)
 	sessionDef := []byte{
@@ -219,18 +259,18 @@ func EncodeActivity(data ActivityData) ([]byte, error) {
 	binary.Write(&recBuf, binary.LittleEndian, startTS)
 	recBuf.WriteByte(2) // Sport: Cycling
 	recBuf.WriteByte(6) // SubSport: Indoor Cycling
-	binary.Write(&recBuf, binary.LittleEndian, uint32(data.ElapsedSec*1000))
-	binary.Write(&recBuf, binary.LittleEndian, uint32(data.ElapsedSec*1000))
-	binary.Write(&recBuf, binary.LittleEndian, uint32(data.DistanceM*100.0))
-	binary.Write(&recBuf, binary.LittleEndian, uint16(data.Calories))
-	binary.Write(&recBuf, binary.LittleEndian, uint16(data.AvgSpeedMps*1000.0))
-	binary.Write(&recBuf, binary.LittleEndian, uint16(data.MaxSpeedMps*1000.0))
-	recBuf.WriteByte(uint8(data.AvgHR))
-	recBuf.WriteByte(uint8(data.MaxHR))
-	recBuf.WriteByte(uint8(data.AvgCadence))
-	recBuf.WriteByte(uint8(data.MaxCadence))
-	binary.Write(&recBuf, binary.LittleEndian, uint16(data.AvgWatts))
-	binary.Write(&recBuf, binary.LittleEndian, uint16(data.MaxWatts))
+	binary.Write(&recBuf, binary.LittleEndian, clampUint32Float(float64(data.ElapsedSec)*1000.0))
+	binary.Write(&recBuf, binary.LittleEndian, clampUint32Float(float64(data.ElapsedSec)*1000.0))
+	binary.Write(&recBuf, binary.LittleEndian, clampUint32Float(data.DistanceM*100.0))
+	binary.Write(&recBuf, binary.LittleEndian, clampUint16(data.Calories))
+	binary.Write(&recBuf, binary.LittleEndian, clampUint16Float(data.AvgSpeedMps*1000.0))
+	binary.Write(&recBuf, binary.LittleEndian, clampUint16Float(data.MaxSpeedMps*1000.0))
+	recBuf.WriteByte(clampUint8(data.AvgHR))
+	recBuf.WriteByte(clampUint8(data.MaxHR))
+	recBuf.WriteByte(clampUint8(data.AvgCadence))
+	recBuf.WriteByte(clampUint8(data.MaxCadence))
+	binary.Write(&recBuf, binary.LittleEndian, clampUint16(data.AvgWatts))
+	binary.Write(&recBuf, binary.LittleEndian, clampUint16(data.MaxWatts))
 
 	recordsBytes := recBuf.Bytes()
 	dataSize := uint32(len(recordsBytes))

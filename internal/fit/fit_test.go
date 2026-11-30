@@ -62,3 +62,12 @@ func TestEncodeActivity(t *testing.T) {
 		t.Fatalf("FIT payload missing Record distance field 5 definition (0x05, 0x04, 0x86)")
 	}
 }
+
+func TestClampHelpers(t *testing.T) {
+	if clampUint8(-5) != 0 || clampUint8(300) != 255 || clampUint8(120) != 120 {
+		t.Fatalf("clampUint8 out of bounds")
+	}
+	if clampUint16(-1) != 0 || clampUint16(90000) != 65535 || clampUint16(250) != 250 {
+		t.Fatalf("clampUint16 out of bounds")
+	}
+}

@@ -5,6 +5,8 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -81,12 +83,149 @@ type ZWOTag struct {
 }
 
 type ZWOWorkout struct {
-	Warmup      []ZWOWarmup      `xml:"Warmup"`
-	SteadyState []ZWOSteadyState `xml:"SteadyState"`
-	IntervalsT  []ZWOIntervalsT  `xml:"IntervalsT"`
-	Cooldown    []ZWOCooldown    `xml:"Cooldown"`
-	FreeRide    []ZWOFreeRide    `xml:"FreeRide"`
-	Ramp        []ZWORamp        `xml:"Ramp"`
+	Steps []WorkoutStep
+}
+
+// UnmarshalXML decodes child workout elements in exact XML document order.
+func (zw *ZWOWorkout) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	for {
+		tok, err := d.Token()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+		switch el := tok.(type) {
+		case xml.StartElement:
+			switch el.Name.Local {
+			case "Warmup":
+				var wu ZWOWarmup
+				if err := d.DecodeElement(&wu, &el); err != nil {
+					return err
+				}
+				zw.Steps = append(zw.Steps, WorkoutStep{
+					Name:          "Warm Up",
+					Type:          "warmup",
+					DurationSec:   wu.Duration,
+					PowerLowPct:   wu.PowerLow,
+					PowerHighPct:  wu.PowerHigh,
+					CadenceTarget: wu.Cadence,
+					CadenceLow:    wu.CadenceLow,
+					CadenceHigh:   wu.CadenceHigh,
+					Knob:          "low",
+					Color:         "#38bdf8",
+				})
+			case "SteadyState":
+				var ss ZWOSteadyState
+				if err := d.DecodeElement(&ss, &el); err != nil {
+					return err
+				}
+				knob, color := "med", "#22c55e"
+				if ss.Power >= 1.05 {
+					knob, color = "hard", "#ef4444"
+				} else if ss.Power < 0.75 {
+					knob, color = "low", "#38bdf8"
+				}
+				zw.Steps = append(zw.Steps, WorkoutStep{
+					Name:          "Steady State",
+					Type:          "steady",
+					DurationSec:   ss.Duration,
+					PowerLowPct:   ss.Power,
+					PowerHighPct:  ss.Power,
+					CadenceTarget: ss.Cadence,
+					CadenceLow:    ss.CadenceLow,
+					CadenceHigh:   ss.CadenceHigh,
+					Knob:          knob,
+					Color:         color,
+				})
+			case "IntervalsT":
+				var iv ZWOIntervalsT
+				if err := d.DecodeElement(&iv, &el); err != nil {
+					return err
+				}
+				repeat := iv.Repeat
+				if repeat <= 0 {
+					repeat = 1
+				}
+				for i := 1; i <= repeat; i++ {
+					zw.Steps = append(zw.Steps, WorkoutStep{
+						Name:          fmt.Sprintf("Interval %d/%d (ON)", i, repeat),
+						Type:          "interval",
+						DurationSec:   iv.OnDuration,
+						PowerLowPct:   iv.OnPower,
+						PowerHighPct:  iv.OnPower,
+						CadenceTarget: iv.Cadence,
+						Knob:          "hard",
+						Color:         "#ef4444",
+					})
+					if iv.OffDuration > 0 {
+						zw.Steps = append(zw.Steps, WorkoutStep{
+							Name:          fmt.Sprintf("Recovery %d/%d (OFF)", i, repeat),
+							Type:          "recovery",
+							DurationSec:   iv.OffDuration,
+							PowerLowPct:   iv.OffPower,
+							PowerHighPct:  iv.OffPower,
+							CadenceTarget: iv.CadenceResting,
+							Knob:          "low",
+							Color:         "#22c55e",
+						})
+					}
+				}
+			case "Ramp":
+				var rp ZWORamp
+				if err := d.DecodeElement(&rp, &el); err != nil {
+					return err
+				}
+				zw.Steps = append(zw.Steps, WorkoutStep{
+					Name:          "Ramp",
+					Type:          "ramp",
+					DurationSec:   rp.Duration,
+					PowerLowPct:   rp.PowerLow,
+					PowerHighPct:  rp.PowerHigh,
+					CadenceTarget: rp.Cadence,
+					Knob:          "med",
+					Color:         "#eab308",
+				})
+			case "FreeRide":
+				var fr ZWOFreeRide
+				if err := d.DecodeElement(&fr, &el); err != nil {
+					return err
+				}
+				zw.Steps = append(zw.Steps, WorkoutStep{
+					Name:          "Free Ride",
+					Type:          "freeride",
+					DurationSec:   fr.Duration,
+					CadenceTarget: fr.Cadence,
+					Knob:          "low",
+					Color:         "#38bdf8",
+				})
+			case "Cooldown":
+				var cd ZWOCooldown
+				if err := d.DecodeElement(&cd, &el); err != nil {
+					return err
+				}
+				zw.Steps = append(zw.Steps, WorkoutStep{
+					Name:          "Cool Down",
+					Type:          "cooldown",
+					DurationSec:   cd.Duration,
+					PowerLowPct:   cd.PowerLow,
+					PowerHighPct:  cd.PowerHigh,
+					CadenceTarget: cd.Cadence,
+					Knob:          "low",
+					Color:         "#38bdf8",
+				})
+			default:
+				if err := d.Skip(); err != nil {
+					return err
+				}
+			}
+		case xml.EndElement:
+			if el.Name == start.Name {
+				return nil
+			}
+		}
+	}
 }
 
 type ZWOWarmup struct {
@@ -149,114 +288,10 @@ func ParseZWO(data []byte) (*Workout, error) {
 		Description: zwo.Description,
 		Author:      zwo.Author,
 		Category:    "Zwift",
+		Steps:       zwo.Workout.Steps,
 	}
 	if w.Name == "" {
 		w.Name = "Zwift Workout"
-	}
-
-	// Process steps
-	for _, wu := range zwo.Workout.Warmup {
-		w.Steps = append(w.Steps, WorkoutStep{
-			Name:          "Warm Up",
-			Type:          "warmup",
-			DurationSec:   wu.Duration,
-			PowerLowPct:   wu.PowerLow,
-			PowerHighPct:  wu.PowerHigh,
-			CadenceTarget: wu.Cadence,
-			CadenceLow:    wu.CadenceLow,
-			CadenceHigh:   wu.CadenceHigh,
-			Knob:          "low",
-			Color:         "#38bdf8",
-		})
-	}
-	for _, ss := range zwo.Workout.SteadyState {
-		knob := "med"
-		color := "#22c55e"
-		if ss.Power >= 1.05 {
-			knob = "hard"
-			color = "#ef4444"
-		} else if ss.Power < 0.75 {
-			knob = "low"
-			color = "#38bdf8"
-		}
-		w.Steps = append(w.Steps, WorkoutStep{
-			Name:          "Steady State",
-			Type:          "steady",
-			DurationSec:   ss.Duration,
-			PowerLowPct:   ss.Power,
-			PowerHighPct:  ss.Power,
-			CadenceTarget: ss.Cadence,
-			CadenceLow:    ss.CadenceLow,
-			CadenceHigh:   ss.CadenceHigh,
-			Knob:          knob,
-			Color:         color,
-		})
-	}
-	for _, iv := range zwo.Workout.IntervalsT {
-		repeat := iv.Repeat
-		if repeat <= 0 {
-			repeat = 1
-		}
-		for i := 1; i <= repeat; i++ {
-			// ON interval
-			w.Steps = append(w.Steps, WorkoutStep{
-				Name:          fmt.Sprintf("Interval %d/%d (ON)", i, repeat),
-				Type:          "interval",
-				DurationSec:   iv.OnDuration,
-				PowerLowPct:   iv.OnPower,
-				PowerHighPct:  iv.OnPower,
-				CadenceTarget: iv.Cadence,
-				Knob:          "hard",
-				Color:         "#ef4444",
-			})
-			// OFF interval
-			if iv.OffDuration > 0 {
-				w.Steps = append(w.Steps, WorkoutStep{
-					Name:          fmt.Sprintf("Recovery %d/%d (OFF)", i, repeat),
-					Type:          "recovery",
-					DurationSec:   iv.OffDuration,
-					PowerLowPct:   iv.OffPower,
-					PowerHighPct:  iv.OffPower,
-					CadenceTarget: iv.CadenceResting,
-					Knob:          "low",
-					Color:         "#22c55e",
-				})
-			}
-		}
-	}
-	for _, rp := range zwo.Workout.Ramp {
-		w.Steps = append(w.Steps, WorkoutStep{
-			Name:          "Ramp",
-			Type:          "ramp",
-			DurationSec:   rp.Duration,
-			PowerLowPct:   rp.PowerLow,
-			PowerHighPct:  rp.PowerHigh,
-			CadenceTarget: rp.Cadence,
-			Knob:          "med",
-			Color:         "#eab308",
-		})
-	}
-	for _, fr := range zwo.Workout.FreeRide {
-		w.Steps = append(w.Steps, WorkoutStep{
-			Name:          "Free Ride",
-			Type:          "freeride",
-			DurationSec:   fr.Duration,
-			CadenceTarget: fr.Cadence,
-			Knob:          "low",
-			Color:         "#38bdf8",
-		})
-	}
-	for _, cd := range zwo.Workout.Cooldown {
-		w.Steps = append(w.Steps, WorkoutStep{
-			Name:          "Cool Down",
-			Type:          "cooldown",
-			DurationSec:   cd.Duration,
-			PowerLowPct:   cd.PowerLow,
-			PowerHighPct:  cd.PowerHigh,
-			CadenceTarget: cd.Cadence,
-			Knob:          "low",
-			Color:         "#38bdf8",
-		})
 	}
 
 	w.CalculateTotalDuration()
@@ -337,12 +372,12 @@ func ParseERGMRC(data []byte) (*Workout, error) {
 	for i := 0; i < len(pts)-1; i += 2 {
 		p1 := pts[i]
 		p2 := pts[i+1]
-		durSec := int(MathRound((p2.min - p1.min) * 60.0))
+		durSec := int(math.Round((p2.min - p1.min) * 60.0))
 		if durSec <= 0 {
 			// Single-point step transition, adjust index
 			if i+2 < len(pts) {
 				p2 = pts[i+2]
-				durSec = int(MathRound((p2.min - p1.min) * 60.0))
+				durSec = int(math.Round((p2.min - p1.min) * 60.0))
 				i++
 			}
 		}
@@ -355,7 +390,7 @@ func ParseERGMRC(data []byte) (*Workout, error) {
 		}
 
 		if isWatts {
-			step.TargetWatts = int(MathRound(p1.val))
+			step.TargetWatts = int(math.Round(p1.val))
 			step.Name = fmt.Sprintf("%dW Steady", step.TargetWatts)
 			step.Type = "steady"
 			if step.TargetWatts > 250 {
@@ -373,7 +408,7 @@ func ParseERGMRC(data []byte) (*Workout, error) {
 			pHigh := p2.val / 100.0
 			step.PowerLowPct = pLow
 			step.PowerHighPct = pHigh
-			pctInt := int(MathRound(pLow * 100.0))
+			pctInt := int(math.Round(pLow * 100.0))
 			if pctInt >= 105 {
 				step.Name = fmt.Sprintf("%d%% FTP Surge", pctInt)
 				step.Type = "interval"
@@ -397,13 +432,6 @@ func ParseERGMRC(data []byte) (*Workout, error) {
 
 	w.CalculateTotalDuration()
 	return w, nil
-}
-
-func MathRound(v float64) float64 {
-	if v < 0 {
-		return float64(int(v - 0.5))
-	}
-	return float64(int(v + 0.5))
 }
 
 // DetectAndParse parses workout content by inspecting file extension or content.

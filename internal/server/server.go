@@ -9,6 +9,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -291,7 +292,9 @@ func (s *Server) handleTelemetry(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
-			w.Write(msg)
+			if _, err := w.Write(msg); err != nil {
+				return
+			}
 			fl.Flush()
 		}
 	}
@@ -659,6 +662,65 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(rides)
 }
 
+func derefInt(p *int) int {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+func derefFloat(p *float64) float64 {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+func rideDetailToFIT(detail *db.RideDetail) fit.ActivityData {
+	fitPts := make([]fit.Trackpoint, 0, len(detail.Trackpoints))
+	for _, p := range detail.Trackpoints {
+		fitPts = append(fitPts, fit.Trackpoint{
+			Time:      p.Time,
+			HR:        p.HR,
+			Cadence:   p.Cadence,
+			SpeedMps:  p.SpeedMps,
+			DistanceM: p.DistM,
+			Watts:     p.Watts,
+		})
+	}
+	return fit.ActivityData{
+		StartTime:   detail.StartedAt,
+		EndTime:     detail.EndedAt,
+		ElapsedSec:  detail.DurationSec,
+		DistanceM:   detail.DistanceM,
+		Calories:    detail.Calories,
+		AvgHR:       derefInt(detail.AvgHR),
+		MaxHR:       derefInt(detail.MaxHR),
+		AvgCadence:  derefInt(detail.AvgCadence),
+		MaxCadence:  derefInt(detail.MaxCadence),
+		AvgSpeedMps: derefFloat(detail.AvgSpeedMPH) * 0.44704,
+		MaxSpeedMps: derefFloat(detail.MaxSpeedMPH) * 0.44704,
+		AvgWatts:    derefInt(detail.AvgWatts),
+		MaxWatts:    derefInt(detail.MaxWatts),
+		Trackpoints: fitPts,
+	}
+}
+
+func rideDetailToTCX(detail *db.RideDetail) session.TCXData {
+	return session.TCXData{
+		StartTime:    detail.StartedAt,
+		TotalTimeSec: detail.DurationSec,
+		TotalDistM:   detail.DistanceM,
+		MaxSpeedMps:  derefFloat(detail.MaxSpeedMPH) * 0.44704,
+		Calories:     detail.Calories,
+		AvgHR:        derefInt(detail.AvgHR),
+		MaxHR:        derefInt(detail.MaxHR),
+		AvgCadence:   derefInt(detail.AvgCadence),
+		AvgWatts:     derefInt(detail.AvgWatts),
+		Trackpoints:  detail.Trackpoints,
+	}
+}
+
 func (s *Server) handleHistorySubroutes(w http.ResponseWriter, r *http.Request) {
 	if s.DB == nil {
 		http.NotFound(w, r)
@@ -698,72 +760,27 @@ func (s *Server) handleHistorySubroutes(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if len(parts) > 1 {
-		sub := parts[1]
-		if sub == "export.fit" {
-			var fitPts []fit.Trackpoint
-			for _, p := range detail.Trackpoints {
-				fitPts = append(fitPts, fit.Trackpoint{
-					Time:      p.Time,
-					HR:        p.HR,
-					Cadence:   p.Cadence,
-					SpeedMps:  p.SpeedMps,
-					DistanceM: p.DistM,
-					Watts:     p.Watts,
-				})
-			}
-			avgHR, maxHR, avgCad, maxCad, avgW, maxW := 0, 0, 0, 0, 0, 0
-			if detail.AvgHR != nil {
-				avgHR = *detail.AvgHR
-			}
-			if detail.MaxHR != nil {
-				maxHR = *detail.MaxHR
-			}
-			if detail.AvgCadence != nil {
-				avgCad = *detail.AvgCadence
-			}
-			if detail.MaxCadence != nil {
-				maxCad = *detail.MaxCadence
-			}
-			if detail.AvgWatts != nil {
-				avgW = *detail.AvgWatts
-			}
-			if detail.MaxWatts != nil {
-				maxW = *detail.MaxWatts
-			}
-			avgSpd, maxSpd := 0.0, 0.0
-			if detail.AvgSpeedMPH != nil {
-				avgSpd = *detail.AvgSpeedMPH * 0.44704
-			}
-			if detail.MaxSpeedMPH != nil {
-				maxSpd = *detail.MaxSpeedMPH * 0.44704
-			}
-
-			act := fit.ActivityData{
-				StartTime:   detail.StartedAt,
-				EndTime:     detail.EndedAt,
-				ElapsedSec:  detail.DurationSec,
-				DistanceM:   detail.DistanceM,
-				Calories:    detail.Calories,
-				AvgHR:       avgHR,
-				MaxHR:       maxHR,
-				AvgCadence:  avgCad,
-				MaxCadence:  maxCad,
-				AvgSpeedMps: avgSpd,
-				MaxSpeedMps: maxSpd,
-				AvgWatts:    avgW,
-				MaxWatts:    maxW,
-				Trackpoints: fitPts,
-			}
-			data, err := fit.EncodeActivity(act)
+	if len(parts) > 1 && parts[1] != "" {
+		ts := detail.StartedAt.Format("20060102_150405")
+		switch parts[1] {
+		case "export.fit":
+			data, err := fit.EncodeActivity(rideDetailToFIT(detail))
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
-			ts := detail.StartedAt.Format("20060102_150405")
 			w.Header().Set("Content-Type", "application/vnd.ant.fit")
 			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"spin_ride_%s.fit\"", ts))
 			w.Write(data)
+			return
+		case "export.tcx":
+			tcx := session.FormatTCX(rideDetailToTCX(detail))
+			w.Header().Set("Content-Type", "application/vnd.garmin.tcx+xml")
+			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"spin_ride_%s.tcx\"", ts))
+			fmt.Fprint(w, tcx)
+			return
+		default:
+			http.NotFound(w, r)
 			return
 		}
 	}
@@ -941,7 +958,9 @@ func (s *Server) handleYouTubeTitle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, err := httpClient.Get(fmt.Sprintf("https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=%s&format=json", vidID))
+	watchURL := "https://www.youtube.com/watch?v=" + url.QueryEscape(vidID)
+	oembedURL := "https://www.youtube.com/oembed?url=" + url.QueryEscape(watchURL) + "&format=json"
+	resp, err := httpClient.Get(oembedURL)
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]string{"title": ""})

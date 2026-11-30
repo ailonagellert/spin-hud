@@ -53,7 +53,7 @@ For in-depth guides on setup, hardware, training metrics, and developer integrat
 ### 1. 🚴 Glassmorphic Telemetry HUD & Real-Time Metrics
 - **Live Bluetooth LE Gauges**: Real-time **Heart Rate** (with color-coded 5 HR zones), **Cadence (RPM)**, **Wheel Speed (mph)**, and **Power (Watts)**.
 - **Virtual Power & Smart Trainer Support**: Real-time wattage calculated via calibrated virtual resistance curves, dedicated cycling power meters (`0x1818`), or FTMS trainers (`0x1826`).
-- **Advanced Training Analytics**: Real-time **Normalized Power (NP)**, **Training Stress Score (TSS)**, **Intensity Factor (IF)**, and work output (kJ).
+- **Live Session Metrics**: Real-time W/kg, 5-zone heart rate tracking, average/max summaries, calories, and flywheel-calibrated distance.
 
 ### 2. 🎬 Video-Matched Intensity Profiles & Workout Importer
 - **Frame-Accurate Video Clock Sync**: Interval countdowns, target RPM, and effort ratings lock directly to YouTube workout video timestamps. Scrubbing or pausing the video automatically syncs workout phase cards.

@@ -201,6 +201,7 @@ type State struct {
 
 	trackpoints      []Trackpoint
 	lastTrackpointAt time.Time
+	resetSeq         uint64
 }
 
 func NewState(playlistID string) *State {
@@ -254,6 +255,14 @@ func (s *State) ResetWorkout() {
 	s.distanceMiles = 0
 	s.trackpoints = nil
 	s.lastTrackpointAt = time.Time{}
+	s.resetSeq++
+}
+
+// ResetSeq returns a monotonic counter incremented on each workout reset.
+func (s *State) ResetSeq() uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.resetSeq
 }
 
 // ToggleWorkoutTimer pauses/resumes the timer; returns new running state.
@@ -556,14 +565,20 @@ func (s *State) GetSnapshot() Snapshot {
 	}
 }
 
-// ExtractPlaylistID parses the playlist ID from a raw string or full YouTube URL.
+// ExtractPlaylistID parses and sanitizes a YouTube playlist ID from a raw string or URL.
 func ExtractPlaylistID(s string) string {
 	s = strings.TrimSpace(s)
 	if strings.Contains(s, "list=") {
 		parts := strings.SplitN(s, "list=", 2)
-		return strings.SplitN(parts[1], "&", 2)[0]
+		s = strings.SplitN(parts[1], "&", 2)[0]
 	}
-	return s
+	var clean strings.Builder
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			clean.WriteRune(r)
+		}
+	}
+	return clean.String()
 }
 
 // SetStartedAtForTest adjusts the workout start time for testing elapsed calculations.

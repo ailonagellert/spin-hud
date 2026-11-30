@@ -77,6 +77,17 @@ func TestServerHistoryAndExports(t *testing.T) {
 		t.Fatalf("expected FIT content type, got %s", rec.Header().Get("Content-Type"))
 	}
 
+	// 3b. GET /api/history/{id}/export.tcx
+	req = httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/history/%d/export.tcx", rideID), nil)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "<TrainingCenterDatabase") {
+		t.Fatalf("history TCX export failed: status=%d", rec.Code)
+	}
+	if rec.Header().Get("Content-Type") != "application/vnd.garmin.tcx+xml" {
+		t.Fatalf("expected TCX content type, got %s", rec.Header().Get("Content-Type"))
+	}
+
 	// 4. GET /api/workout/export.tcx
 	req = httptest.NewRequest(http.MethodGet, "/api/workout/export.tcx", nil)
 	rec = httptest.NewRecorder()
